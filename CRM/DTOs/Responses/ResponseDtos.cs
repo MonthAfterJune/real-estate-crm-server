@@ -127,6 +127,31 @@ public class ActivityResponse : AuditedResponse
     public int? OpportunityId { get; set; }
 }
 
+public class ActivityFollowUpResponse
+{
+    public DateTime AsOfUtc { get; set; }
+    public List<ContactFollowUpResponse> ContactFollowUps { get; set; } = [];
+    public List<OpportunityFollowUpResponse> OpportunityFollowUps { get; set; } = [];
+    public List<ActivityResponse> OverdueActivities { get; set; } = [];
+    public List<ActivityResponse> UpcomingActivities { get; set; } = [];
+}
+
+public class ContactFollowUpResponse
+{
+    public int ContactId { get; set; }
+    public DateTime? LastCompletedActivityAt { get; set; }
+    public DateTime ReferenceAt { get; set; }
+    public bool InactivitySuggested { get; set; }
+}
+
+public class OpportunityFollowUpResponse
+{
+    public int OpportunityId { get; set; }
+    public DateTime? LastCompletedActivityAt { get; set; }
+    public DateTime ReferenceAt { get; set; }
+    public bool IsStale { get; set; }
+}
+
 public class NoteAuthorResponse
 {
     public int Id { get; set; }

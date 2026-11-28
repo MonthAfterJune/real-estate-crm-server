@@ -35,4 +35,5 @@ public class ActivityCreateRequest : IValidatableObject
     }
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public class ActivityUpdateRequest : ActivityCreateRequest { }

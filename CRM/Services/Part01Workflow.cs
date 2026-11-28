@@ -72,10 +72,16 @@ public sealed class Part01Workflow(ApplicationDbContext db, StaffAccess access)
     public Task<int> LockOpportunity(int id, CancellationToken token) => db.Opportunities.Where(o => o.Id == id)
         .ExecuteUpdateAsync(set => set.SetProperty(o => o.Status, o => o.Status), token);
 
+    public Task<int> LockContact(int id, CancellationToken token) => db.Contacts.Where(c => c.Id == id)
+        .ExecuteUpdateAsync(set => set.SetProperty(c => c.Status, c => c.Status), token);
+
+    public Task<int> LockActivity(int id, CancellationToken token) => db.Activities.Where(a => a.Id == id)
+        .ExecuteUpdateAsync(set => set.SetProperty(a => a.Subject, a => a.Subject), token);
+
     public async Task LockContacts(IEnumerable<int> ids, CancellationToken token)
     {
         foreach (var id in ids.Distinct().Order())
-            if (await db.Contacts.Where(c => c.Id == id).ExecuteUpdateAsync(set => set.SetProperty(c => c.Status, c => c.Status), token) == 0)
+            if (await LockContact(id, token) == 0)
                 throw new WorkflowException(409, "A related contact is no longer available. Reload before saving.");
     }
 

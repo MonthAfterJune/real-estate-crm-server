@@ -120,6 +120,9 @@ public class ContactService : CrudService<Contact>, IContactService
 
     public override async Task<Contact?> UpdateAsync(int id, Contact entity, CancellationToken cancellationToken = default)
     {
+        return await _workflow.Atomic(async () =>
+        {
+        if (await _workflow.LockContact(id, cancellationToken) == 0) return null;
         var existing = await _context.Contacts.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, cancellationToken);
         if (existing is null || !_access.Owns(existing.OwnerId)) return null;
         if (existing.OwnerId != entity.OwnerId && !_access.IsManager)
@@ -134,8 +137,7 @@ public class ContactService : CrudService<Contact>, IContactService
                 || await _context.Properties.AnyAsync(p => p.SellerContactId == id && p.Status == "Sold", cancellationToken) ? "Client"
             : await _context.Opportunities.AnyAsync(o => o.BuyerContactId == id && o.Status == "Open", cancellationToken)
                 || await _context.Properties.AnyAsync(p => p.SellerContactId == id && (p.Status == "Available" || p.Status == "Reserved"), cancellationToken) ? "Active" : "Lead";
-        return await _workflow.Atomic(async () =>
-        {
+            _workflow.Detach<Contact>(id);
             await base.UpdateAsync(id, entity, cancellationToken);
             await _workflow.RefreshContacts([id], cancellationToken);
             if (existing.OwnerId != entity.OwnerId)
@@ -180,7 +182,14 @@ public class ContactService : CrudService<Contact>, IContactService
         return query;
     }
     public override async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default) =>
-        await GetByIdAsync(id, cancellationToken: cancellationToken) is not null && await base.DeleteAsync(id, cancellationToken);
+        await _workflow.Atomic(async () =>
+        {
+            if (await _workflow.LockContact(id, cancellationToken) == 0) return false;
+            var existing = await _context.Contacts.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, cancellationToken);
+            if (existing is null || !_access.Owns(existing.OwnerId)) return false;
+            _workflow.Detach<Contact>(id);
+            return await base.DeleteAsync(id, cancellationToken);
+        }, cancellationToken);
 }
 
 public class PipelineStageService : CrudService<PipelineStage>, IPipelineStageService
@@ -544,41 +553,110 @@ public class OpportunityService : CrudService<Opportunity>, IOpportunityService
         foreach (var include in includes ?? _defaultIncludes) query = query.Include(include);
         return query;
     }
-    public override async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default) =>
-        await GetByIdAsync(id, cancellationToken: cancellationToken) is not null && await base.DeleteAsync(id, cancellationToken);
+    public override async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var preliminary = await _context.Opportunities.AsNoTracking().SingleOrDefaultAsync(o => o.Id == id, cancellationToken);
+        if (preliminary is null || !_access.Owns(preliminary.AgentId)) return false;
+        return await _workflow.Atomic(async () =>
+        {
+            await _workflow.LockProperty(preliminary.PropertyId, cancellationToken);
+            if (await _workflow.LockOpportunity(id, cancellationToken) == 0) return false;
+            var existing = await _context.Opportunities.AsNoTracking().SingleOrDefaultAsync(o => o.Id == id, cancellationToken);
+            if (existing is null || !_access.Owns(existing.AgentId)) return false;
+            if (existing.PropertyId != preliminary.PropertyId) throw AssociationConflict();
+            _workflow.Detach<Opportunity>(id);
+            return await base.DeleteAsync(id, cancellationToken);
+        }, cancellationToken);
+    }
 }
 
 public class ActivityService : CrudService<Activity>, IActivityService
 {
     private readonly StaffAccess _access;
-    public ActivityService(ApplicationDbContext context, StaffAccess access) : base(context) { _access = access; }
-    private IQueryable<Activity> Query()
-    {
-        var actor = _access.ActorId; var manager = _access.IsManager;
-        return _dbSet.AsNoTracking().Where(a => manager
-            || (a.OpportunityId != null && a.Opportunity!.AgentId == actor)
-            || (a.OpportunityId == null && a.Contact.OwnerId == actor && (a.CreatedById == actor || a.UserId == actor)));
-    }
+    private readonly Part01Workflow _workflow;
+    private readonly ActivityMutation _mutation;
+    public ActivityService(ApplicationDbContext context, StaffAccess access, Part01Workflow workflow) : base(context)
+    { _access = access; _workflow = workflow; _mutation = new ActivityMutation(context, access, workflow); }
+    private IQueryable<Activity> Query() => ActivityReads.Visible(_context, _access);
     public override async Task<IEnumerable<Activity>> GetAllAsync(IEnumerable<Expression<Func<Activity, object>>>? includes = null,
         CancellationToken cancellationToken = default) => await Query().ToListAsync(cancellationToken);
     public override Task<Activity?> GetByIdAsync(int id, IEnumerable<Expression<Func<Activity, object>>>? includes = null,
         CancellationToken cancellationToken = default) => Query().SingleOrDefaultAsync(a => a.Id == id, cancellationToken);
     public override async Task<Activity> CreateAsync(Activity entity, CancellationToken cancellationToken = default)
     {
-        if (!await _access.ActivityTargetVisible(entity, cancellationToken))
-            throw WorkflowException.Invalid(nameof(Activity.ContactId), "Choose a visible activity target.");
-        entity.CreatedById = _access.ActorId;
-        return await base.CreateAsync(entity, cancellationToken);
+        return await _workflow.Atomic(async () =>
+        {
+            var target = await _mutation.Discover(entity, cancellationToken);
+            await _mutation.Lock([target], null, cancellationToken);
+            await _mutation.FreshTarget(entity, target, cancellationToken);
+            await _mutation.Validate(entity, null, cancellationToken);
+            if (entity.CompletedAt is not null && entity.UserId != _access.ActorId)
+                throw new WorkflowException(403, "Only the actual assigned performer may create a completed interaction.", nameof(Activity.UserId));
+            entity.CreatedById = _access.ActorId;
+            entity.IsDeleted = false;
+            return await base.CreateAsync(entity, cancellationToken);
+        }, cancellationToken);
     }
     public override async Task<Activity?> UpdateAsync(int id, Activity entity, CancellationToken cancellationToken = default)
     {
-        if (await GetByIdAsync(id, cancellationToken: cancellationToken) is null) return null;
-        if (!await _access.ActivityTargetVisible(entity, cancellationToken))
-            throw WorkflowException.Invalid(nameof(Activity.ContactId), "Choose a visible activity target.");
-        return await base.UpdateAsync(id, entity, cancellationToken);
+        var preliminary = await GetByIdAsync(id, cancellationToken: cancellationToken);
+        if (preliminary is null) return null;
+        if (preliminary.IsSystemGenerated) throw new WorkflowException(403, "Generated history cannot be changed.");
+        return await _workflow.Atomic(async () =>
+        {
+            var previousTarget = await _mutation.Discover(preliminary, cancellationToken);
+            var requestedTarget = await _mutation.Discover(entity, cancellationToken);
+            await _mutation.Lock([previousTarget, requestedTarget], id, cancellationToken);
+            var previous = await _context.Activities.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, cancellationToken);
+            if (previous is null) return null;
+            if (!ActivityMutation.SameReferences(preliminary, previous)) throw ActivityMutation.Conflict();
+            await _mutation.AssertUnchanged(previous, previousTarget, cancellationToken);
+            if (await GetByIdAsync(id, cancellationToken: cancellationToken) is null) return null;
+            if (previous.IsSystemGenerated) throw new WorkflowException(403, "Generated history cannot be changed.");
+            await _mutation.FreshTarget(previous, previousTarget, cancellationToken);
+            await _mutation.FreshTarget(entity, requestedTarget, cancellationToken);
+            var completing = previous.CompletedAt is null && entity.CompletedAt is not null;
+            if (completing && entity.UserId != previous.UserId)
+                throw WorkflowException.Invalid(nameof(Activity.UserId), "Save reassignment separately before the new assignee completes this activity.");
+            if (completing && _access.ActorId != previous.UserId)
+                throw new WorkflowException(403, "Only the persisted assigned performer may complete this activity.", nameof(Activity.UserId));
+            if (previous.CompletedAt is not null && entity.UserId != previous.UserId)
+                throw WorkflowException.Invalid(nameof(Activity.UserId), "The performer of a completed activity cannot change.");
+            if (previous.CompletedAt is not null && entity.CompletedAt is null)
+                throw WorkflowException.Invalid(nameof(Activity.CompletedAt), "A completed activity cannot be reset.");
+            if (previous.CreatedById != _access.ActorId && !_access.IsManager
+                && !(completing && ActivityMutation.SameMetadata(previous, entity)))
+                throw new WorkflowException(403, "Only the author or Manager/Admin may maintain this activity.");
+            await _mutation.Validate(entity, previous, cancellationToken);
+            _workflow.Detach<Activity>(id);
+            return await base.UpdateAsync(id, entity, cancellationToken);
+        }, cancellationToken);
     }
-    public override async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default) =>
-        await GetByIdAsync(id, cancellationToken: cancellationToken) is not null && await base.DeleteAsync(id, cancellationToken);
+    public override async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var preliminary = await GetByIdAsync(id, cancellationToken: cancellationToken);
+        if (preliminary is null) return false;
+        if (preliminary.IsSystemGenerated) throw new WorkflowException(403, "Generated history cannot be deleted.");
+        return await _workflow.Atomic(async () =>
+        {
+            var target = await _mutation.Discover(preliminary, cancellationToken);
+            await _mutation.Lock([target], id, cancellationToken);
+            var previous = await _context.Activities.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, cancellationToken);
+            if (previous is null) return false;
+            if (!ActivityMutation.SameReferences(preliminary, previous)) throw ActivityMutation.Conflict();
+            await _mutation.AssertUnchanged(previous, target, cancellationToken);
+            if (await GetByIdAsync(id, cancellationToken: cancellationToken) is null) return false;
+            if (previous.IsSystemGenerated) throw new WorkflowException(403, "Generated history cannot be deleted.");
+            await _mutation.FreshTarget(previous, target, cancellationToken);
+            if (previous.CreatedById != _access.ActorId && !_access.IsManager)
+                throw new WorkflowException(403, "Only the author or Manager/Admin may delete this activity.");
+            _workflow.Detach<Activity>(id);
+            return await base.DeleteAsync(id, cancellationToken);
+        }, cancellationToken);
+    }
+
+    public Task<CRM.DTOs.Responses.ActivityFollowUpResponse> GetFollowUpAsync(CancellationToken cancellationToken = default) =>
+        new ActivityFollowUpProjection(_context, _access).ReadAsync(DateTime.UtcNow, cancellationToken);
 }
 
 public class NoteService : CrudService<Note>, INoteService

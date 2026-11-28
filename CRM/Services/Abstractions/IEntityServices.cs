@@ -29,6 +29,7 @@ public interface IOpportunityService : ICrudService<Opportunity>
 
 public interface IActivityService : ICrudService<Activity>
 {
+    Task<CRM.DTOs.Responses.ActivityFollowUpResponse> GetFollowUpAsync(CancellationToken cancellationToken = default);
 }
 
 public interface INoteService : ICrudService<Note>
