@@ -26,6 +26,8 @@ builder.Services.AddScoped<IPipelineStageService, PipelineStageService>();
 builder.Services.AddScoped<IOpportunityService, OpportunityService>();
 builder.Services.AddScoped<IActivityService, ActivityService>();
 builder.Services.AddScoped<INoteService, NoteService>();
+builder.Services.AddScoped<IDocumentService, DocumentService>();
+builder.Services.AddScoped<DocumentStorage>();
 builder.Services.AddScoped<IPropertyService, PropertyService>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<StaffAccess>();

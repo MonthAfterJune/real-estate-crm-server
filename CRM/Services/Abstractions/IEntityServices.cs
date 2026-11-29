@@ -34,9 +34,19 @@ public interface IActivityService : ICrudService<Activity>
 
 public interface INoteService : ICrudService<Note>
 {
+    Task<IEnumerable<Note>> GetForTargetAsync(string? entityType, int? entityId, CancellationToken cancellationToken = default);
 }
 
 public interface IPropertyService : ICrudService<Property>
 {
+}
+
+public interface IDocumentService
+{
+    Task<IEnumerable<Document>> GetAllAsync(string? entityType, int? entityId, CancellationToken cancellationToken = default);
+    Task<Document?> GetByIdAsync(int id, CancellationToken cancellationToken = default);
+    Task<Document> UploadAsync(string entityType, int entityId, string category, CRM.Services.StagedDocument file, CancellationToken cancellationToken = default);
+    Task<CRM.Services.DocumentDownload?> DownloadAsync(int id, CancellationToken cancellationToken = default);
+    Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default);
 }
 

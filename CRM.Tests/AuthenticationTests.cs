@@ -32,6 +32,7 @@ public sealed partial class AuthenticationTests : IAsyncLifetime
     private readonly WebApplication _app;
     private readonly RequestDelegate _pipeline;
     private readonly Dictionary<string, string> _cookies = new();
+    private readonly string _documentStorageRoot = Part06TestStorage.NewRoot();
 
     public AuthenticationTests()
     {
@@ -42,6 +43,7 @@ public sealed partial class AuthenticationTests : IAsyncLifetime
             EnvironmentName = Environments.Development
         });
         builder.Logging.ClearProviders();
+        builder.Configuration["DocumentStorage:RootPath"] = _documentStorageRoot;
         builder.Configuration["DefaultCommissionRate"] = "0.03";
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         builder.Services.AddDbContext<ApplicationDbContext>(o => o.UseSqlite(_connection));
@@ -59,6 +61,8 @@ public sealed partial class AuthenticationTests : IAsyncLifetime
         builder.Services.AddScoped<IPipelineStageService, PipelineStageService>();
         builder.Services.AddScoped<IActivityService, ActivityService>();
         builder.Services.AddScoped<INoteService, NoteService>();
+        builder.Services.AddScoped<IDocumentService, DocumentService>();
+        builder.Services.AddScoped<DocumentStorage>();
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<StaffAccess>();
         builder.Services.AddScoped<Part01Workflow>();
@@ -88,6 +92,7 @@ public sealed partial class AuthenticationTests : IAsyncLifetime
     {
         await _app.DisposeAsync();
         await _connection.DisposeAsync();
+        Part06TestStorage.Cleanup(_documentStorageRoot);
     }
 
     [Fact]

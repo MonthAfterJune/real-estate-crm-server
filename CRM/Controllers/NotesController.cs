@@ -24,9 +24,9 @@ public class NotesController : ControllerBase
 
     [HttpGet]
     [ProducesResponseType(typeof(IEnumerable<NoteResponse>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<IEnumerable<NoteResponse>>> GetAll(CancellationToken cancellationToken)
+    public async Task<ActionResult<IEnumerable<NoteResponse>>> GetAll(CancellationToken cancellationToken, [FromQuery] string? entityType = null, [FromQuery] int? entityId = null)
     {
-        var notes = await _service.GetAllAsync(cancellationToken: cancellationToken);
+        var notes = await _service.GetForTargetAsync(entityType, entityId, cancellationToken);
         return Ok(_mapper.Map<IEnumerable<NoteResponse>>(notes));
     }
 
