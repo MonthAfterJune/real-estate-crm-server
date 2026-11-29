@@ -56,13 +56,11 @@ public class OpportunitiesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<OpportunityResponse>> Post([FromBody] OpportunityCreateRequest request, CancellationToken cancellationToken)
     {
-        var buyer = await _contacts.GetByIdAsync(request.BuyerContactId, cancellationToken: cancellationToken);
-        request.AgentId ??= buyer?.OwnerId;
         var inquiry = (await _stages.GetAllAsync(cancellationToken: cancellationToken)).SingleOrDefault(s => s.Code == "INQUIRY");
         request.StageId ??= inquiry?.Id;
         if (inquiry is not null && request.StageId != inquiry.Id)
             ModelState.AddModelError(nameof(request.StageId), "New opportunities must start at Inquiry.");
-        await ValidateReferences(request.BuyerContactId, request.PropertyId, request.AgentId.GetValueOrDefault(), request.StageId.GetValueOrDefault(), cancellationToken);
+        await ValidateReferences(request.BuyerContactId, request.PropertyId, request.AgentId, request.StageId.GetValueOrDefault(), cancellationToken);
         await ValidateOffer(request.StageId.GetValueOrDefault(), request.OfferAmount, cancellationToken);
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
         var opportunity = _mapper.Map<Opportunity>(request);
@@ -80,7 +78,7 @@ public class OpportunitiesController : ControllerBase
     {
         var existing = await _service.GetByIdAsync(id, cancellationToken: cancellationToken);
         if (existing is null) return NotFound();
-        await ValidateReferences(request.BuyerContactId, request.PropertyId, request.AgentId!.Value, request.StageId!.Value, cancellationToken, existing.BuyerContactId);
+        await ValidateReferences(request.BuyerContactId, request.PropertyId, request.AgentId!.Value, request.StageId!.Value, cancellationToken, existing.BuyerContactId, existing.AgentId);
         await ValidateOffer(request.StageId.Value, request.OfferAmount, cancellationToken);
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
         var opportunity = _mapper.Map<Opportunity>(request);
@@ -93,16 +91,21 @@ public class OpportunitiesController : ControllerBase
         return Ok(_mapper.Map<OpportunityResponse>(updated));
     }
 
-    private async Task ValidateReferences(int buyerContactId, int propertyId, int agentId, int stageId, CancellationToken token, int? retainedBuyerId = null)
+    private async Task ValidateReferences(int buyerContactId, int propertyId, int? agentId, int stageId, CancellationToken token, int? retainedBuyerId = null, int? retainedAgentId = null)
     {
         var buyer = await _contacts.GetByIdAsync(buyerContactId, cancellationToken: token);
         if ((buyer is null && retainedBuyerId != buyerContactId) || (buyer is not null && buyer.Type is not ("Buyer" or "Both")))
             ModelState.AddModelError("BuyerContactId", "Choose an existing contact with type Buyer or Both.");
         if (await _properties.GetByIdAsync(propertyId, cancellationToken: token) is null)
             ModelState.AddModelError("PropertyId", "Choose an existing property.");
-        var agent = await _users.GetByIdAsync(agentId, cancellationToken: token);
-        if (agent is null || !agent.IsActive || agent.Role?.Name.ToLowerInvariant() != "agent")
-            ModelState.AddModelError("AgentId", "Choose an existing agent.");
+        // Omitted create assignment is resolved from the buyer only after its row lock.
+        // A retained assignment remains valid historical ownership after deactivation.
+        if (agentId is int chosenAgent && chosenAgent != retainedAgentId)
+        {
+            var agent = await _users.GetByIdAsync(chosenAgent, cancellationToken: token);
+            if (agent is null || !agent.IsActive || agent.Role?.Name.ToLowerInvariant() != "agent")
+                ModelState.AddModelError("AgentId", "Choose an existing agent.");
+        }
         if (await _stages.GetByIdAsync(stageId, cancellationToken: token) is null)
             ModelState.AddModelError("StageId", "Choose an existing pipeline stage.");
     }
