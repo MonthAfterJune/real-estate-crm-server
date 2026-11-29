@@ -76,7 +76,7 @@ public class PropertiesController : ControllerBase
     {
         var existing = await _service.GetByIdAsync(id, cancellationToken: cancellationToken);
         if (existing is null) return NotFound();
-        await ValidateAssignments(request.SellerContactId!.Value, request.ListingAgentId!.Value, cancellationToken, existing.SellerContactId);
+        await ValidateAssignments(request.SellerContactId!.Value, request.ListingAgentId!.Value, cancellationToken, existing.SellerContactId, existing.ListingAgentId);
         if (!ModelState.IsValid)
         {
             return ValidationProblem(ModelState);
@@ -92,7 +92,7 @@ public class PropertiesController : ControllerBase
         return Ok(_mapper.Map<PropertyResponse>(updated));
     }
 
-    private async Task ValidateAssignments(int sellerContactId, int listingAgentId, CancellationToken cancellationToken, int? retainedSellerId = null)
+    private async Task ValidateAssignments(int sellerContactId, int listingAgentId, CancellationToken cancellationToken, int? retainedSellerId = null, int? retainedListingAgentId = null)
     {
         var seller = await _contacts.GetByIdAsync(sellerContactId, cancellationToken: cancellationToken);
         if ((seller == null && retainedSellerId != sellerContactId) || (seller is not null && seller.Type is not ("Seller" or "Both")))
@@ -100,11 +100,12 @@ public class PropertiesController : ControllerBase
             ModelState.AddModelError(nameof(PropertyCreateRequest.SellerContactId),
                 "Choose an existing contact with type Seller or Both.");
         }
-        var agent = await _users.GetByIdAsync(listingAgentId, cancellationToken: cancellationToken);
-        if (agent is null || !agent.IsActive || agent.Role?.Name.ToLowerInvariant() != "agent")
+        if (listingAgentId != retainedListingAgentId)
         {
-            ModelState.AddModelError(nameof(PropertyCreateRequest.ListingAgentId),
-                "Choose an existing agent as the listing agent.");
+            var agent = await _users.GetByIdAsync(listingAgentId, cancellationToken: cancellationToken);
+            if (agent is null || !agent.IsActive || agent.Role?.Name.ToLowerInvariant() != "agent")
+                ModelState.AddModelError(nameof(PropertyCreateRequest.ListingAgentId),
+                    "Choose an existing agent as the listing agent.");
         }
     }
 

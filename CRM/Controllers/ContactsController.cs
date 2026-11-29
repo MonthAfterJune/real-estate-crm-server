@@ -70,9 +70,14 @@ public class ContactsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<ContactResponse>> Put(int id, [FromBody] ContactUpdateRequest request, CancellationToken cancellationToken)
     {
-        var owner = await _users.GetByIdAsync(request.OwnerId!.Value, cancellationToken: cancellationToken);
-        if (owner is null || !owner.IsActive || owner.Role?.Name.ToLowerInvariant() != "agent")
-            ModelState.AddModelError(nameof(request.OwnerId), "Choose an active agent as the contact owner.");
+        var existing = await _service.GetByIdAsync(id, cancellationToken: cancellationToken);
+        if (existing is null) return NotFound();
+        if (request.OwnerId != existing.OwnerId)
+        {
+            var owner = await _users.GetByIdAsync(request.OwnerId!.Value, cancellationToken: cancellationToken);
+            if (owner is null || !owner.IsActive || owner.Role?.Name.ToLowerInvariant() != "agent")
+                ModelState.AddModelError(nameof(request.OwnerId), "Choose an active agent as the contact owner.");
+        }
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
 
         var contact = _mapper.Map<Contact>(request);

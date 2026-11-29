@@ -127,7 +127,8 @@ public class ContactService : CrudService<Contact>, IContactService
         if (existing is null || !_access.Owns(existing.OwnerId)) return null;
         if (existing.OwnerId != entity.OwnerId && !_access.IsManager)
             throw new WorkflowException(403, "Only Manager/Admin may reassign a contact.", nameof(Contact.OwnerId));
-        await _access.ActiveAgent(entity.OwnerId, nameof(Contact.OwnerId), cancellationToken);
+        if (entity.OwnerId != existing.OwnerId)
+            await _access.ActiveAgent(entity.OwnerId, nameof(Contact.OwnerId), cancellationToken);
         if (entity.Type == "Buyer" && await _context.Properties.IgnoreQueryFilters().AnyAsync(p => p.SellerContactId == id, cancellationToken)
             || entity.Type == "Seller" && await _context.Opportunities.IgnoreQueryFilters().AnyAsync(o => o.BuyerContactId == id, cancellationToken))
             throw WorkflowException.Invalid(nameof(Contact.Type), "This person has retained buyer/seller references. Choose Both.");
@@ -222,12 +223,6 @@ public class OpportunityService : CrudService<Opportunity>, IOpportunityService
 
     public override async Task<Opportunity> CreateAsync(Opportunity entity, CancellationToken cancellationToken = default)
     {
-        var buyer = await _context.Contacts.AsNoTracking().SingleOrDefaultAsync(c => c.Id == entity.BuyerContactId, cancellationToken);
-        if (buyer is null || !_access.Owns(buyer.OwnerId) || buyer.Type is not ("Buyer" or "Both"))
-            throw WorkflowException.Invalid(nameof(Opportunity.BuyerContactId), "Choose a visible Buyer or Both contact.");
-        if (entity.AgentId == 0) entity.AgentId = buyer.OwnerId;
-        _access.Assignment(entity.AgentId, buyer.OwnerId, nameof(Opportunity.AgentId));
-        await _access.ActiveAgent(entity.AgentId, nameof(Opportunity.AgentId), cancellationToken);
         var inquiry = await _context.PipelineStages.SingleOrDefaultAsync(s => s.Code == "INQUIRY", cancellationToken)
             ?? throw new WorkflowException(503, "The Inquiry stage is unavailable.");
         if (entity.StageId != 0 && entity.StageId != inquiry.Id)
@@ -252,6 +247,12 @@ public class OpportunityService : CrudService<Opportunity>, IOpportunityService
             if (property.Status != "Available" && await _context.Opportunities.IgnoreQueryFilters().AnyAsync(o => o.BuyerContactId == entity.BuyerContactId && o.PropertyId == entity.PropertyId && o.Status != "Open", cancellationToken))
                 throw WorkflowException.Invalid(nameof(Opportunity.PropertyId), "A new attempt after a closed opportunity requires an Available property.");
             await _workflow.LockContacts([entity.BuyerContactId], cancellationToken);
+            var buyer = await _context.Contacts.AsNoTracking().SingleOrDefaultAsync(c => c.Id == entity.BuyerContactId, cancellationToken);
+            if (buyer is null || !_access.Owns(buyer.OwnerId) || buyer.Type is not ("Buyer" or "Both"))
+                throw WorkflowException.Invalid(nameof(Opportunity.BuyerContactId), "Choose a visible Buyer or Both contact.");
+            if (entity.AgentId == 0) entity.AgentId = buyer.OwnerId;
+            _access.Assignment(entity.AgentId, buyer.OwnerId, nameof(Opportunity.AgentId));
+            await _access.ActiveAgent(entity.AgentId, nameof(Opportunity.AgentId), cancellationToken);
             var created = await base.CreateAsync(entity, cancellationToken);
             await _workflow.RefreshContacts([entity.BuyerContactId], cancellationToken);
             return await GetByIdAsync(created.Id, cancellationToken: cancellationToken) ?? created;
@@ -277,11 +278,8 @@ public class OpportunityService : CrudService<Opportunity>, IOpportunityService
                 ?? throw WorkflowException.Invalid(nameof(Opportunity.StageId), "Choose an existing pipeline stage.");
             if (entity.AgentId != existing.AgentId && !_access.IsManager)
                 throw new WorkflowException(403, "Only Manager/Admin may reassign an opportunity.", nameof(Opportunity.AgentId));
-            await _access.ActiveAgent(entity.AgentId, nameof(Opportunity.AgentId), cancellationToken);
-            var buyer = await _context.Contacts.AsNoTracking().SingleOrDefaultAsync(c => c.Id == entity.BuyerContactId, cancellationToken);
-            if (buyer is null || buyer.Type is not ("Buyer" or "Both")
-                || (entity.BuyerContactId != existing.BuyerContactId && !_access.Owns(buyer.OwnerId)))
-                throw WorkflowException.Invalid(nameof(Opportunity.BuyerContactId), "Choose a visible Buyer or Both contact, or retain the existing buyer reference.");
+            if (entity.AgentId != existing.AgentId)
+                await _access.ActiveAgent(entity.AgentId, nameof(Opportunity.AgentId), cancellationToken);
             var changingStage = existing.StageId != destination.Id;
             var wasExclusive = Exclusive(existing.Stage.Code);
             var becomesExclusive = Exclusive(destination.Code);
@@ -316,6 +314,10 @@ public class OpportunityService : CrudService<Opportunity>, IOpportunityService
                 property.Status = "Reserved";
             }
             await _workflow.LockContacts([existing.BuyerContactId, entity.BuyerContactId, property.SellerContactId], cancellationToken);
+            var buyer = await _context.Contacts.AsNoTracking().SingleOrDefaultAsync(c => c.Id == entity.BuyerContactId, cancellationToken);
+            if (buyer is null || buyer.Type is not ("Buyer" or "Both")
+                || (entity.BuyerContactId != existing.BuyerContactId && !_access.Owns(buyer.OwnerId)))
+                throw WorkflowException.Invalid(nameof(Opportunity.BuyerContactId), "Choose a visible Buyer or Both contact, or retain the existing buyer reference.");
             _workflow.Detach<Opportunity>(id);
             await base.UpdateAsync(id, entity, cancellationToken);
             if (oldPropertyStatus != property.Status)
@@ -794,10 +796,10 @@ public class PropertyService : CrudService<Property>, IPropertyService
         if (entity.Status != "Draft") throw WorkflowException.Invalid(nameof(Property.Status), "New properties must start as Draft.");
         if (entity.ListingAgentId == 0 && !_access.IsManager) entity.ListingAgentId = _access.ActorId;
         _access.Assignment(entity.ListingAgentId, _access.ActorId, nameof(Property.ListingAgentId));
-        await Validate(entity, null, cancellationToken);
         return await _workflow.Atomic(async () =>
         {
             await _workflow.LockContacts([entity.SellerContactId], cancellationToken);
+            await Validate(entity, null, cancellationToken);
             var created = await base.CreateAsync(entity, cancellationToken);
             await _workflow.RefreshContacts([entity.SellerContactId], cancellationToken);
             return created;
@@ -821,8 +823,8 @@ public class PropertyService : CrudService<Property>, IPropertyService
             if (!allowed) throw WorkflowException.Invalid(nameof(Property.Status), "Use the supported Draft, Available or Withdrawn listing lifecycle.");
             if (entity.ListingAgentId != existing.ListingAgentId && !_access.IsManager)
                 throw new WorkflowException(403, "Only Manager/Admin may reassign a listing.", nameof(Property.ListingAgentId));
-            await Validate(entity, existing, cancellationToken);
             await _workflow.LockContacts([existing.SellerContactId, entity.SellerContactId], cancellationToken);
+            await Validate(entity, existing, cancellationToken);
             _workflow.Detach<Property>(id);
             await base.UpdateAsync(id, entity, cancellationToken);
             if (existing.Price != entity.Price)
@@ -841,7 +843,8 @@ public class PropertyService : CrudService<Property>, IPropertyService
         var seller = await _context.Contacts.AsNoTracking().SingleOrDefaultAsync(c => c.Id == entity.SellerContactId, token);
         if (seller is null || seller.Type is not ("Seller" or "Both") || (existing?.SellerContactId != seller.Id && !_access.Owns(seller.OwnerId)))
             throw WorkflowException.Invalid(nameof(Property.SellerContactId), "Choose a visible Seller or Both contact.");
-        await _access.ActiveAgent(entity.ListingAgentId, nameof(Property.ListingAgentId), token);
+        if (existing is null || entity.ListingAgentId != existing.ListingAgentId)
+            await _access.ActiveAgent(entity.ListingAgentId, nameof(Property.ListingAgentId), token);
         if (entity.Status == "Available" && !(entity.Price > 0))
             throw WorkflowException.Invalid(nameof(Property.Price), "Publication requires a price greater than zero.");
     }
