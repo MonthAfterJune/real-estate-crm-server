@@ -168,6 +168,16 @@ public class NoteResponse : AuditedResponse
     public string Body { get; set; } = string.Empty;
 }
 
+public class DocumentResponse : AuditedResponse
+{
+    public int Id { get; set; }
+    public string EntityType { get; set; } = string.Empty;
+    public int EntityId { get; set; }
+    public string Category { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public int UploadedById { get; set; }
+}
+
 public class PropertySellerContactResponse
 {
     public int Id { get; set; }

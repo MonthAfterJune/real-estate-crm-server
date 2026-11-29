@@ -32,6 +32,7 @@ public sealed class ErrorHandlingTests : IAsyncLifetime
     private readonly RecordingLoggerProvider _logs = new();
     private readonly WebApplication _application;
     private readonly RequestDelegate _pipeline;
+    private readonly string _documentStorageRoot = Part06TestStorage.NewRoot();
 
     public ErrorHandlingTests()
     {
@@ -42,6 +43,7 @@ public sealed class ErrorHandlingTests : IAsyncLifetime
             EnvironmentName = Environments.Production
         });
         builder.Logging.ClearProviders();
+        builder.Configuration["DocumentStorage:RootPath"] = _documentStorageRoot;
         builder.Logging.AddProvider(_logs);
         builder.Services.AddControllers().AddApplicationPart(typeof(PropertiesController).Assembly);
         builder.Services.AddAutoMapper(typeof(MappingProfile));
@@ -68,7 +70,11 @@ public sealed class ErrorHandlingTests : IAsyncLifetime
 
     public Task InitializeAsync() => Task.CompletedTask;
 
-    public async Task DisposeAsync() => await _application.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        await _application.DisposeAsync();
+        Part06TestStorage.Cleanup(_documentStorageRoot);
+    }
 
     public static IEnumerable<object[]> ExceptionCases()
     {

@@ -667,7 +667,10 @@ public class NoteService : CrudService<Note>, INoteService
     };
 
     private readonly StaffAccess _access;
-    public NoteService(ApplicationDbContext context, StaffAccess access) : base(context) { _access = access; }
+    private readonly Part01Workflow _workflow;
+    private readonly AttachmentTargets _targets;
+    public NoteService(ApplicationDbContext context, StaffAccess access, Part01Workflow workflow) : base(context)
+    { _access = access; _workflow = workflow; _targets = new AttachmentTargets(context, access, workflow); }
     private IQueryable<Note> Query(IEnumerable<Expression<Func<Note, object>>>? includes)
     {
         var actor = _access.ActorId; var manager = _access.IsManager;
@@ -698,24 +701,78 @@ public class NoteService : CrudService<Note>, INoteService
 
     public override async Task<Note> CreateAsync(Note entity, CancellationToken cancellationToken = default)
     {
-        if (!await _access.TargetVisible(entity.EntityType, entity.EntityId, cancellationToken))
-            throw WorkflowException.Invalid(nameof(Note.EntityId), "Choose a visible note target.");
+        ValidateBody(entity.Body);
         if (entity.AuthorId != _access.ActorId) throw new WorkflowException(403, "The note author must be the authenticated user.");
-        return await base.CreateAsync(entity, cancellationToken);
+        return await _workflow.Atomic(async () =>
+        {
+            var target = await _targets.Discover(entity.EntityType, entity.EntityId, cancellationToken);
+            await _targets.Lock(target, cancellationToken);
+            await _targets.Fresh(target, true, cancellationToken);
+            entity.AuthorId = _access.ActorId;
+            return await base.CreateAsync(entity, cancellationToken);
+        }, cancellationToken);
     }
     public override async Task<Note?> UpdateAsync(int id, Note entity, CancellationToken cancellationToken = default)
     {
-        var existing = await GetByIdAsync(id, cancellationToken: cancellationToken);
-        if (existing is null) return null;
-        if (existing.AuthorId != _access.ActorId && !_access.IsManager) throw new WorkflowException(403, "Only the author or Manager/Admin may edit this note.");
-        return await base.UpdateAsync(id, entity, cancellationToken);
+        ValidateBody(entity.Body);
+        var preliminary = await GetByIdAsync(id, cancellationToken: cancellationToken);
+        if (preliminary is null) return null;
+        return await _workflow.Atomic(async () =>
+        {
+            var target = await _targets.Discover(preliminary.EntityType, preliminary.EntityId, cancellationToken);
+            await _targets.Lock(target, cancellationToken);
+            await _context.Notes.Where(n => n.Id == id).ExecuteUpdateAsync(set => set.SetProperty(n => n.Body, n => n.Body), cancellationToken);
+            var existing = await GetByIdAsync(id, cancellationToken: cancellationToken);
+            if (existing is null) return null;
+            if (existing.EntityType != preliminary.EntityType || existing.EntityId != preliminary.EntityId)
+                throw new WorkflowException(409, "The note target changed. Reload before trying again.");
+            await _targets.Fresh(target, false, cancellationToken);
+            if (entity.AuthorId != existing.AuthorId || entity.EntityType != existing.EntityType || entity.EntityId != existing.EntityId)
+                throw WorkflowException.Invalid("EntityId", "The note author and target cannot change. Add a new note instead.");
+            if (existing.AuthorId != _access.ActorId && !_access.IsManager)
+                throw new WorkflowException(403, "Only the author or Manager/Admin may edit this note.");
+            var decisionTime = DateTime.UtcNow;
+            if (!WithinEditWindow(existing.CreatedAt, decisionTime) || !await _targets.Editable(target, cancellationToken))
+                throw new WorkflowException(409, "This note can no longer be edited. Add a correction as a new note.");
+            _workflow.Detach<Note>(id);
+            var tracked = await _context.Notes.SingleAsync(n => n.Id == id, cancellationToken);
+            tracked.Body = entity.Body;
+            await _context.SaveChangesAsync(cancellationToken);
+            return await GetByIdAsync(id, cancellationToken: cancellationToken);
+        }, cancellationToken);
     }
     public override async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default)
     {
-        var existing = await GetByIdAsync(id, cancellationToken: cancellationToken);
-        if (existing is null) return false;
-        if (existing.AuthorId != _access.ActorId && !_access.IsManager) throw new WorkflowException(403, "Only the author or Manager/Admin may delete this note.");
-        return await base.DeleteAsync(id, cancellationToken);
+        var preliminary = await GetByIdAsync(id, cancellationToken: cancellationToken);
+        if (preliminary is null) return false;
+        return await _workflow.Atomic(async () =>
+        {
+            var target = await _targets.Discover(preliminary.EntityType, preliminary.EntityId, cancellationToken);
+            await _targets.Lock(target, cancellationToken);
+            await _context.Notes.Where(n => n.Id == id).ExecuteUpdateAsync(set => set.SetProperty(n => n.Body, n => n.Body), cancellationToken);
+            var existing = await GetByIdAsync(id, cancellationToken: cancellationToken);
+            if (existing is null) return false;
+            if (existing.EntityType != preliminary.EntityType || existing.EntityId != preliminary.EntityId)
+                throw new WorkflowException(409, "The note target changed. Reload before trying again.");
+            await _targets.Fresh(target, false, cancellationToken);
+            if (existing.AuthorId != _access.ActorId && !_access.IsManager)
+                throw new WorkflowException(403, "Only the author or Manager/Admin may delete this note.");
+            _workflow.Detach<Note>(id);
+            return await base.DeleteAsync(id, cancellationToken);
+        }, cancellationToken);
+    }
+
+    public async Task<IEnumerable<Note>> GetForTargetAsync(string? entityType, int? entityId, CancellationToken cancellationToken = default)
+    {
+        await _targets.ValidateFilter(entityType, entityId, cancellationToken);
+        var query = Query(null);
+        if (entityType is not null) query = query.Where(n => n.EntityType == entityType && n.EntityId == entityId);
+        return await query.ToListAsync(cancellationToken);
+    }
+    public static bool WithinEditWindow(DateTime createdAt, DateTime now) => now <= createdAt.AddHours(24);
+    private static void ValidateBody(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) throw WorkflowException.Invalid(nameof(Note.Body), "Provide a note body.");
     }
 }
 

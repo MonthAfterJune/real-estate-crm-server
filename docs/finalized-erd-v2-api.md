@@ -12,6 +12,8 @@ The [Part 04 workflow implementation](../../docs/development/part04-implementati
 
 The [Part 05 workflow implementation](../../docs/development/part05-implementation.md) completes ordinary Activity maintenance/scheduling and follow-up views, with authoritative performer/visibility checks, derived clocks and owner-confirmed inactivity. No new entity or background job is introduced.
 
+The [Part 06 workflow implementation](../../docs/development/part06-implementation.md) adds contextual Note maintenance, private Document upload/download/retention and bounded Admin user deactivation. The [approved attachment/storage decisions](../../docs/business/amendments/2026-11-29-attachments-and-storage.md) record the changed Property append permission and configured local storage.
+
 ## Existing API shape changes
 
 Routes continue to use cookie authentication, CSRF for writes, camelCase JSON and full PUT payloads. Old request shapes need updating; obsolete fields in the strict DTOs return validation errors.
@@ -25,7 +27,7 @@ Routes continue to use cookie authentication, CSRF for writes, camelCase JSON an
 | Users | Phone and IsActive are exposed through directory DTOs. Phone is backed by Identity's PhoneNumber and persisted in the Phone column. Deactivated users cannot log in or use existing cookies; deleting a directory user deactivates it and retains Identity/history. |
 | PipelineStages | Responses include immutable Code and SortOrder. The migration supplies six seed stages. The API supports GET and Admin-only name updates; POST/DELETE/custom stage creation and reorder are removed. |
 | Audited resources | Responses expose CreatedAt, UpdatedAt and IsDeleted. Requests do not accept them. PUT preserves CreatedAt and other server-managed fields. Ordinary deletions soft-delete, subject to retention guards. |
-| Documents | Document entity, uploader FK and audit fields are persisted. Upload/storage/download APIs are not part of this schema update. |
+| Documents | Private managed uploads use the existing Document/uploader/audit model. Logical target and uploader are immutable; responses omit FilePath. Metadata reads/downloads require current target visibility. There is no replacement or metadata PUT endpoint. |
 
 ## Persistence compatibility and safeguards
 
@@ -87,9 +89,33 @@ Existing full Activity PUT supports the narrow assigned non-author completion: o
 
 Both clocks use all nondeleted completed target Activities, including generated and caller-hidden entries, without returning hidden event identities/details. Future scheduled-only work does not reset either clock. Viewing/dismissing a suggestion changes no status. Owner confirmation uses the existing full Contact PUT with `isManuallyInactive:true` and fresh writable fields; existing manual edits/reactivation remain independent of clock eligibility. Clearing the flag recomputes the documented status priority. No automatic inactivity job or persisted dismissal field is added.
 
+## Part 06 Notes, Documents and retained access
+
+Notes retain GET/POST/full PUT/DELETE routes, with optional paired `entityType`/`entityId` collection filters. Reads follow target visibility. New Property Notes/Documents require the listing owner or Manager/Admin; other staff keep their existing read access. This approved restriction changes the earlier Note-create behavior. Visible Contact/Opportunity targets can receive new attachments, including correction Notes and new Documents on a Won opportunity.
+
+Note creation verifies authenticated author. Updates reject changed AuthorId/EntityType/EntityId with 400 rather than silently ignoring attempted retargeting. Author or Manager/Admin may edit Body only while `now <= CreatedAt + 24 hours`, using one UTC decision after locking, and while the target is editable: owned/managed Contact; owned/managed Property in Draft/Available/Withdrawn; assigned/managed Open Opportunity. Reserved/Sold Property or closed Opportunity edits and expired notes return 409 with correction guidance. Author/Manager deletion requires visible target and soft-deletes; the edit window/closed-target rule does not introduce an extra Note deletion ban.
+
+| Document route | Behavior |
+| --- | --- |
+| `GET /api/Documents` | Scoped metadata array, optionally filtered by paired `entityType`/`entityId`. |
+| `GET /api/Documents/{id}` | Bounded metadata only: ID, logical target, category, filename, uploader ID and audit fields. No physical path, opaque key or raw URL. |
+| `POST /api/Documents` | Exactly one streamed multipart file plus `entityType`, `entityId`, `category`; no other fields. Uploader is server-derived. Returns 201 metadata. |
+| `GET /api/Documents/{id}/download` | Current target authorization and managed-file open under short locks, then authenticated attachment streaming outside the transaction. Safe filename, format-derived MIME and nosniff; no static storage route. |
+| `DELETE /api/Documents/{id}` | Uploader or Manager/Admin with target visibility; metadata soft deletion retains bytes. Direct attachment to a currently Won opportunity returns 403 for every role. |
+
+There is no Document PUT/replacement route (405). New uploads to Won are allowed and immediately protected against deletion. This does not automatically protect every related Contact/Property Document. Retained Notes/Documents, including soft-deleted metadata, continue protecting their logical targets from prohibited deletion.
+
+Categories are ID, Offer, Contract, Title, Photo, Other. Supported formats are PDF, JPG/JPEG, PNG and DOCX; file bytes must match bounded structural checks. File limit is **10 MB = 10,000,000 bytes**, inclusive, with a separate 10,100,000-byte multipart envelope allowance. Empty/invalid files, malformed multipart, duplicate/unexpected form fields and spoofed uploader/path fields return 400; file excess returns 413. DOCX validation checks required OpenXML parts with DTD/resolvers disabled, no ZIP extraction, at most 2048 entries and bounded required XML parts. Format checks do not claim antivirus scanning.
+
+`DocumentStorage:RootPath` configures the approved private normal folder `C:/J_Test/CRM_portfolio/CRM/CRM/App_Data/Documents`, outside wwwroot. Configuration/startup does not create it; authorized upload does. FilePath stores only an application-generated opaque key. Absolute/traversal/unmanaged keys and unsafe reparse paths are rejected; no client path is followed. Test hosts override the folder unconditionally with isolated roots. Unconfigured/unavailable storage returns 503; missing authorized bytes returns controlled 404 without a physical-path leak.
+
+Notes/Documents use existing Property → Opportunity → Contact → attachment-row locking and fresh access/outcome checks. Upload stages bounded bytes before DB locks, publishes a unique complete private file before metadata commit, and cleans only request-created files after known precommit failure. Unknown commit outcome retains bytes rather than deleting potentially committed content. Allowed ordinary soft deletion never purges bytes; no sweeping/purge job is introduced. Parent creation/deletion, Note edit versus closure and Document deletion versus Win are serialized through shared parent locks.
+
+Admin-only **Settings → User access → Deactivate user → Confirm deactivation** uses the existing Users DELETE operation, which sets inactive state and retains identity/history. No provisioning/role-management redesign is added; inactive users fail fresh login and existing-cookie checks. Ownership/assignment controls and generated-history protections remain unchanged.
+
 ## Remaining workflow work
 
-Parts 01–05 do not establish complete reporting, account lifecycle, attachment or portal behavior. The delivery records state the tested workflow scope and actual verification limits; they do not claim the entire CRM is production-complete.
+Parts 01–06 do not establish complete reporting, provisioning or portal behavior. The delivery records state the tested workflow scope and actual verification limits; they do not claim the entire CRM is production-complete or introduce an external storage, antivirus or purge service.
 
 Part 01 adds owner-scoped Contact/opportunity access, listing write scope, assignment guards and target visibility for the existing qualification/Note paths. These changes do not establish complete production provisioning, every account lifecycle, document storage or all attachment workflows. The Document table still does not implement file safety or external storage by itself.
 
@@ -105,4 +131,6 @@ For closed Won/Lost, Manager/Admin can **Reopen opportunity → Reopening reason
 
 Activity controls are shared across **Contacts → Activities**, **Listings → Activities** and the selected Pipeline opportunity. They support scheduled/completed timing, authorized **Edit activity → Save changes**, separate assignment saves, **Complete task**, and **Delete activity → Confirm delete**. Generated history has no mutation controls. Dashboard **Overdue work**, **Upcoming work** and **Stale opportunities** use the server read model and working actions; no separate Tasks page is introduced. Owners see **No completed activity in 90 days → Mark inactive → Confirm inactive / Keep active**. Successful mutations update the returned state before secondary refreshes; read failures do not invite duplicate saves.
 
-The directly affected Dashboard/history consumers use v2 timestamps/statuses and nullable values. The recent PHP Price display and seller-only picker behavior are retained. Buyer/seller portal prototypes and broader reporting remain separate work. Builds and mocked browser fixtures are not proof of real persistence; consult each Part 01–05 delivery record for the actual isolated API/PostgreSQL checks and limits.
+**Notes & documents** opens on Contact/Listing rows and appears for a selected Pipeline opportunity. Notes support **Add note / Edit note / Add correction / Delete note** under their distinct rules. Documents support **Upload document → Category / File → Upload**, **Download** and permitted **Delete document**. Direct-Won rows show **Retained on a Won opportunity**. Other Agents' Property panels retain reads while hiding append controls. Stable target/note/document row hooks support testing; successful metadata updates precede secondary refresh notices.
+
+The directly affected Dashboard/history consumers use v2 timestamps/statuses and nullable values. The recent PHP Price display and seller-only picker behavior are retained. Buyer/seller portal prototypes and broader reporting remain separate work. Builds and mocked browser fixtures are not proof of real persistence; consult each Part 01–06 delivery record for the actual isolated API/PostgreSQL/filesystem checks and limits.

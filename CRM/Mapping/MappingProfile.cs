@@ -48,6 +48,7 @@ public class MappingProfile : Profile
         CreateMap<NoteCreateRequest, Note>(MemberList.Source);
         CreateMap<NoteUpdateRequest, Note>(MemberList.Source);
         CreateMap<Note, NoteResponse>();
+        CreateMap<Document, DocumentResponse>();
 
         CreateMap<PropertyCreateRequest, Property>(MemberList.Source);
         CreateMap<PropertyUpdateRequest, Property>(MemberList.Source);

@@ -1,7 +1,9 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace CRM.DTOs.Requests;
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public class NoteCreateRequest
 {
     [Required]
@@ -19,6 +21,7 @@ public class NoteCreateRequest
     public string Body { get; set; } = string.Empty;
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public class NoteUpdateRequest
 {
     [Required]
