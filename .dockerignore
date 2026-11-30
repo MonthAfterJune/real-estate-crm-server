@@ -1,0 +1,25 @@
+# Only the API project is needed for this image.
+**
+!Dockerfile
+!.dockerignore
+!CRM/
+!CRM/**
+
+# Never send local settings, credentials, uploaded files or build output.
+CRM/**/bin
+CRM/**/obj
+CRM/**/App_Data
+CRM/**/artifacts
+CRM/**/.git
+CRM/**/.vs
+CRM/**/.vscode
+CRM/**/appsettings*.json
+CRM/**/.env*
+CRM/**/secrets*.json
+CRM/**/*.pfx
+CRM/**/*.p12
+CRM/**/*.pem
+CRM/**/*.key
+CRM/**/*.user
+CRM/**/*.log
+CRM/**/Properties/launchSettings.json

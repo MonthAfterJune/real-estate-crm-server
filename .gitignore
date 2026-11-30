@@ -5,6 +5,14 @@
 
 # dotenv files
 .env
+.env.*
+
+# Local database credentials and retained private uploads.
+# Keep appsettings.Example.json as the safe template for fresh checkouts.
+CRM/appsettings.json
+CRM/appsettings.Development.json
+CRM/appsettings.*.local.json
+CRM/App_Data/
 
 # User-specific files
 *.rsuser
