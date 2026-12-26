@@ -29,21 +29,31 @@ Before pushing, check whether real database credentials are already tracked. If 
 
 On a fresh local checkout, copy CRM/appsettings.Example.json to CRM/appsettings.json and fill in your own local connection and absolute private-storage path. Existing local files are not replaced by this preparation.
 
-## 2. Create the hosted PostgreSQL database
+## 2. Connect the Supabase PostgreSQL project
 
-In Render choose **New > Postgres**. Choose the same region for the database and API. Record the database Host, Database, Username and Password from its connection details. Your local `localhost` database is not reachable as the Render container's localhost.
+Updated for your chosen topology: **React -> .NET API on Render -> PostgreSQL on Supabase**. You have already created the Supabase project. You do not need to create a second database in Render.
 
-The API uses Npgsql's semicolon-separated connection-string format, not a raw `postgresql://...` URL. For example:
+The API already references `Npgsql.EntityFrameworkCore.PostgreSQL` and reads `ConnectionStrings:DefaultConnection`. Keep the existing ASP.NET Identity cookie/CSRF authentication. Do not install `@supabase/server`/supabase-js, run `npx skills add`, or introduce Supabase Auth/JWT validation merely to host this database. Supabase's JavaScript-server onboarding prompt is a different integration.
+
+In the Supabase project dashboard, open **Connect** and locate the PostgreSQL connection string. Choose **Session pooler** for an IPv4-compatible persistent backend connection. Copy its exact Host, Port, Database and User. Do not derive the pooler host from the region or project URL; it includes a cluster index and must be copied from the dialog.
+
+The API uses Npgsql's semicolon-separated connection-string format, not a raw `postgresql://...` URL. Set Render's `ConnectionStrings__DefaultConnection` to:
 
 ```text
-Host=YOUR_HOST;Port=5432;Database=YOUR_DATABASE;Username=YOUR_USER;Password=YOUR_PASSWORD;SSL Mode=Require
+Host=SESSION_POOLER_HOST_FROM_CONNECT;Port=5432;Database=postgres;Username=postgres.YOUR_PROJECT_REF;Password=YOUR_DATABASE_PASSWORD;SSL Mode=Require
 ```
 
-Use the internal host for the API in the same Render region. Use the external host when running migration tooling from your own computer. Follow the provider's certificate/SSL settings; for public connections, prefer `SSL Mode=VerifyFull` when the provider host/certificate chain supports it. Do not add `Trust Server Certificate=true` as a generic fix for a wrong hostname.
+Replace placeholders with the exact dialog values. Use the database password chosen when creating the Supabase project (or reset it in Supabase's database settings). It is not the publishable key, secret/service key or your Supabase account-login password. The `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` and `SUPABASE_JWKS_URL` variables are not consumed by this Npgsql-based CRM integration. Put the actual connection string in Render's secret environment setting, not GitHub or chat.
+
+Session pooler uses port **5432** and a pooled username such as `postgres.PROJECT_REF`. The transaction pooler on **6543** has different session/prepared-statement limitations and is not the chosen configuration. A direct endpoint is another option when IPv6 or the Supabase IPv4 add-on is available; its username is normally `postgres`. Copy each mode's complete details rather than mixing host/user fields across modes.
+
+For migrations, Supabase recommends a direct connection where reachable. If your operator network cannot reach the direct endpoint, use a session-mode connection that preserves the required session/transaction behavior; do not use the transaction pooler for this migration run. Keep TLS enabled. Prefer `SSL Mode=VerifyFull` when the provider hostname/certificate chain supports it; do not add `Trust Server Certificate=true` as a generic fix for a wrong hostname.
+
+Before creating CRM tables, disable the unused **Supabase Data API** in its Data API settings if this project is used only through your .NET backend. The CRM's per-record permissions live in the .NET services, not in Supabase Auth/RLS policies. Do not expose those tables directly through publishable-key REST/GraphQL access that bypasses the backend. This is a dashboard step for the operator; no Supabase setting is changed automatically here. Supabase's managed `auth`/`storage` schemas are separate from the CRM tables; do not delete them.
 
 ## 3. Apply existing EF migrations to the new database
 
-The API does not apply migrations automatically at startup. Use a new empty hosted database for this first deployment. Existing populated legacy databases require their own reviewed conversion plan; the finalized ERD migration intentionally rejects unsupported legacy histories.
+The API does not apply migrations automatically at startup. Apply the existing CRM migrations to the new Supabase project before using CRM endpoints. Here, new/empty means no existing CRM tables/data to convert, not removal of Supabase's managed schemas. Existing populated legacy CRM databases require their own reviewed conversion plan; the finalized ERD migration intentionally rejects unsupported legacy histories.
 
 From the folder containing CRM.sln:
 
@@ -52,10 +62,10 @@ dotnet tool restore
 dotnet ef --version
 ```
 
-The repository-local tool is pinned to EF 8.0.11 to match the project packages; it does not replace your global tool. Then, in PowerShell, enter the **external hosted database connection string** without putting it in a source file:
+The repository-local tool is pinned to EF 8.0.11 to match the project packages; it does not replace your global tool. Then, in PowerShell, enter the **Supabase migration connection string** selected above without putting it in a source file:
 
 ```powershell
-$renderConnection = Read-Host 'External connection string for the NEW Render database' -AsSecureString
+$renderConnection = Read-Host 'Connection string for the NEW Supabase CRM database' -AsSecureString
 if ($renderConnection.Length -eq 0) {
     throw 'No connection string supplied. No migration was run.'
 }
@@ -71,7 +81,7 @@ try {
 }
 ```
 
-Confirm the host and database identify your intended new Render database before running the update. This command is a manual deployment step, not something already executed here. Migrations create schema/stages and the existing signup roles; they do not copy local users, passwords, Contacts, Properties or uploaded files. Moving existing data requires a separate database-and-file transfer plan.
+Confirm the host, pooled/direct username and database identify your intended Supabase project before running the update. This command is a manual deployment step, not something already executed here. Migrations create CRM schema/stages and the existing signup roles; they do not copy local users, passwords, Contacts, Properties or uploaded files, and do not adopt Supabase Auth. Moving existing data requires a separate database-and-file transfer plan.
 
 ## 4. Create the Render Web Service
 
@@ -85,7 +95,7 @@ Choose **New > Web Service > Git Provider**, connect GitHub and select your back
 | Docker Build Context | `.` |
 | Docker Command | Leave blank; use the Dockerfile command |
 | Health Check Path | `/swagger/index.html` |
-| Region | Same as PostgreSQL |
+| Region | Prefer a location close to your Supabase database |
 
 The container listens on `0.0.0.0:$PORT`, defaulting to 10000. Local launchSettings.json ports are not used by the container. Render supplies public HTTPS and proxies requests to the container's HTTP listener; the image enables ASP.NET's cloud forwarded-header support for this ingress. Do not expose its HTTP listener directly as an untrusted public server with that proxy setting.
 
@@ -95,7 +105,7 @@ In the service's environment settings, configure:
 
 | Key | Value |
 | --- | --- |
-| `ConnectionStrings__DefaultConnection` | The hosted Npgsql connection string, using the internal host when available |
+| `ConnectionStrings__DefaultConnection` | The Supabase Npgsql connection string from section 2 |
 | `DefaultCommissionRate` | `0.03` (also the image default) |
 | `ASPNETCORE_ENVIRONMENT` | `Production` (image default) |
 
@@ -122,6 +132,8 @@ The Swagger health path proves the process is serving; it does not prove databas
 
 The current React client uses relative `/api` calls through Vite in development and SameSite=Strict production cookies. Deploying only this backend does not deploy or automatically connect the React app. Production frontend hosting/proxy/origin configuration must be planned before claiming browser login works from a separate site; no wildcard CORS or cookie-policy weakening is introduced here.
 
+Choosing Supabase PostgreSQL does not move document binaries into Supabase Storage. The existing private filesystem provider still needs the Render persistent disk described above; adopting an object-storage provider would be a separate change.
+
 ## Local Docker check when Docker is installed
 
 From the backend repository root:
@@ -139,7 +151,8 @@ Local preparation checks passed on 30 November 2026: the repository-local EF too
 - [Render Docker deployment](https://render.com/docs/docker)
 - [Render monorepo/root directory rules](https://render.com/docs/monorepo-support)
 - [Render web service ports](https://render.com/docs/web-services)
-- [Render PostgreSQL connections](https://render.com/docs/postgresql-creating-connecting)
+- [Supabase PostgreSQL connections and pooler modes](https://supabase.com/docs/guides/database/connecting-to-postgres)
+- [Supabase Data API access](https://supabase.com/docs/guides/api/securing-your-api)
 - [Render persistent disks](https://render.com/docs/disks)
 - [ASP.NET forwarded headers](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/proxy-load-balancer?view=aspnetcore-8.0)
 - [ASP.NET container key persistence](https://learn.microsoft.com/en-us/aspnet/core/security/data-protection/configuration/default-settings?view=aspnetcore-8.0)

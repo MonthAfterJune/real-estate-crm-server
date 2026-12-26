@@ -185,10 +185,33 @@ public sealed partial class AuthenticationTests : IAsyncLifetime
     [Theory]
     [InlineData("buyer")]
     [InlineData("seller")]
-    public async Task Role_permissions_are_enforced_by_API(string role)
+    [InlineData("manager")]
+    [InlineData("admin")]
+    [InlineData("unknown")]
+    [InlineData("agent\n")]
+    public async Task Public_registration_rejects_unavailable_roles_without_creating_accounts(string role)
     {
-        Assert.Equal(201, (await Register(role)).Status);
-        Assert.Equal(200, (await Send("GET", "/api/auth/me")).Status);
+        var response = await Register(role);
+        Assert.Equal(400, response.Status);
+        var errors = response.Json.GetProperty("errors").GetProperty("Role");
+        Assert.Contains("Only Agent registration is currently available.", errors[0].GetString());
+        Assert.DoesNotContain(response.SetCookies, cookie => cookie.StartsWith("Meridian.Session="));
+        Assert.Equal(401, (await Send("GET", "/api/auth/me")).Status);
+        await using var scope = _app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        Assert.Empty(await db.Users.ToListAsync());
+        Assert.Empty(await db.Contacts.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData("buyer")]
+    [InlineData("seller")]
+    public async Task Existing_customer_accounts_can_log_in_and_role_permissions_are_enforced(string role)
+    {
+        await LoginExistingCustomer(role);
+        var me = await Send("GET", "/api/auth/me");
+        Assert.Equal(200, me.Status);
+        Assert.Equal(role, me.Json.GetProperty("role").GetString());
         Assert.Equal(403, (await Send("GET", "/api/Users")).Status);
         Assert.Equal(403, (await Send("GET", "/api/Properties")).Status);
     }
@@ -345,9 +368,9 @@ public sealed partial class AuthenticationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Obsolete_Leads_route_is_removed_and_seller_signup_does_not_create_a_contact()
+    public async Task Obsolete_Leads_route_is_removed_and_existing_seller_login_does_not_create_a_contact()
     {
-        await Register("seller");
+        await LoginExistingCustomer("seller");
         await using var scope = _app.Services.CreateAsyncScope();
         Assert.Empty(await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Contacts.ToListAsync());
         Assert.Equal(404, (await Send("GET", "/api/Leads")).Status);
@@ -521,6 +544,26 @@ public sealed partial class AuthenticationTests : IAsyncLifetime
         new { fullName = "Taylor Agent", email, password, role, acceptTerms = true };
     private async Task<TestResponse> Register(string role = "agent") =>
         await Send("POST", "/api/auth/register", Account(role: role), await Csrf());
+
+    private async Task LoginExistingCustomer(string role)
+    {
+        await using (var scope = _app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<User>>();
+            var roleId = await db.Roles.Where(r => r.Name == role).Select(r => r.Id).SingleAsync();
+            var account = new User
+            {
+                FullName = "Existing customer", Email = "existing@example.com",
+                UserName = "existing@example.com", RoleId = roleId
+            };
+            Assert.True((await users.CreateAsync(account, Password)).Succeeded);
+        }
+
+        var login = await Send("POST", "/api/auth/login",
+            new { email = "existing@example.com", password = Password }, await Csrf());
+        Assert.Equal(200, login.Status);
+    }
     private async Task<string> Csrf()
     {
         var response = await Send("GET", "/api/auth/csrf");
