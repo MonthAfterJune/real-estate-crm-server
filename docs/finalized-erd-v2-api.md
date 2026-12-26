@@ -121,7 +121,7 @@ Part 01 adds owner-scoped Contact/opportunity access, listing write scope, assig
 
 ## Frontend compatibility
 
-The Part 01 staff pages and typed services now use Buyer/Seller/Both, computed Contact status, City/PropertyType, nullable Draft values and ScheduledAt/CompletedAt. Contacts exposes pre-opportunity qualification Activities; Listings supports Draft save/edit/publication; Pipeline creates fixed Open Inquiry opportunities without a mandatory offer. Manager/Admin can reach the staff workspace, while public signup remains Agent/Buyer/Seller only.
+The Part 01 staff pages and typed services now use Buyer/Seller/Both, computed Contact status, City/PropertyType, nullable Draft values and ScheduledAt/CompletedAt. Contacts exposes pre-opportunity qualification Activities; Listings supports Draft save/edit/publication; Pipeline creates fixed Open Inquiry opportunities without a mandatory offer. Manager/Admin can reach the staff workspace. Public signup temporarily permits Agent only under the [registration amendment](../../docs/business/amendments/2026-12-15-temporary-public-signup.md). `POST /api/auth/register` rejects other roles with HTTP 400 field validation before account creation. Existing Buyer/Seller login and session contracts are preserved.
 
 The Pipeline also supports **Edit offer → Save offer**, valid forward/back-one stage choices, visible Property status, readable generated history and optional **Move to Viewing / Keep current stage** after Viewing completion. Controls identify the buyer so competing opportunities for one listing remain distinguishable. A saved mutation followed by a failed secondary refresh is reported as saved and offers a read-only Refresh action.
 

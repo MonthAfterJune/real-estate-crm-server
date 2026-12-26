@@ -10,7 +10,7 @@ public sealed class RegisterRequest : IValidatableObject
     public string Email { get; set; } = string.Empty;
     [Required, MinLength(12), MaxLength(128)]
     public string Password { get; set; } = string.Empty;
-    [Required, RegularExpression("^(agent|buyer|seller)$", ErrorMessage = "Choose agent, buyer, or seller.")]
+    [Required, RegularExpression(@"\Aagent\z", ErrorMessage = "Only Agent registration is currently available.")]
     public string Role { get; set; } = string.Empty;
     public bool AcceptTerms { get; set; }
 
